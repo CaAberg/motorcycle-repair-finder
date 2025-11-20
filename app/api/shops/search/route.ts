@@ -19,16 +19,7 @@ export async function POST(request: NextRequest) {
     const cachedShops: ShopWithDistance[] = [];
     const countriesNeedingFetch: string[] = [];
 
-    // If user provided a specific city query, skip cache and fetch fresh results
-    const useCache = !query || query.trim() === '';
-
     for (const countryCode of countries) {
-      if (!useCache) {
-        // Skip cache when searching for specific city
-        countriesNeedingFetch.push(countryCode);
-        continue;
-      }
-
       // Check if we have recent data (within 30 days)
       const thirtyDaysAgo = new Date();
       thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
@@ -56,6 +47,7 @@ export async function POST(request: NextRequest) {
         }));
         cachedShops.push(...shopsWithDistance);
       } else {
+        // No cached data or data is stale - need to fetch
         countriesNeedingFetch.push(countryCode);
       }
     }
@@ -63,6 +55,8 @@ export async function POST(request: NextRequest) {
     // Fetch from Google Places API for countries not in cache
     let newShops: ShopWithDistance[] = [];
     if (countriesNeedingFetch.length > 0) {
+      console.log(`Fetching from Google Places API for countries: ${countriesNeedingFetch.join(', ')}`);
+      
       try {
         const googleShops = await searchShopsInCountries(
           countriesNeedingFetch,
@@ -71,10 +65,38 @@ export async function POST(request: NextRequest) {
           lng
         );
 
-        // Store new shops in database
+        // Store new shops in database with proper country detection
         for (const shop of googleShops) {
-          // Determine country code (this is a simplified approach)
-          const countryCode = countriesNeedingFetch[0]; // You may want to improve this
+          // Detect country from address
+          let detectedCountryCode = countriesNeedingFetch[0]; // fallback
+          
+          for (const countryCode of countriesNeedingFetch) {
+            const countryNames: { [key: string]: string } = {
+              UK: 'United Kingdom',
+              DE: 'Germany',
+              FR: 'France',
+              ES: 'Spain',
+              IT: 'Italy',
+              NL: 'Netherlands',
+              BE: 'Belgium',
+              AT: 'Austria',
+              CH: 'Switzerland',
+              PT: 'Portugal',
+              PL: 'Poland',
+              CZ: 'Czech Republic',
+              IE: 'Ireland',
+              SE: 'Sweden',
+              DK: 'Denmark',
+              NO: 'Norway',
+              FI: 'Finland',
+            };
+            
+            const countryName = countryNames[countryCode];
+            if (countryName && shop.address.toLowerCase().includes(countryName.toLowerCase())) {
+              detectedCountryCode = countryCode;
+              break;
+            }
+          }
 
           const { error: insertError } = await supabase
             .from('shops')
@@ -88,7 +110,7 @@ export async function POST(request: NextRequest) {
                 phone: shop.phone,
                 website: shop.website,
                 opening_hours: shop.opening_hours,
-                country_code: countryCode,
+                country_code: detectedCountryCode,
                 updated_at: new Date().toISOString(),
               },
               {
@@ -102,20 +124,55 @@ export async function POST(request: NextRequest) {
         }
 
         // Add distance to new shops
-        newShops = googleShops.map((shop) => ({
-          id: shop.place_id, // Temporary ID until we fetch from DB
-          ...shop,
-          country_code: countriesNeedingFetch[0],
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-          distance:
-            lat !== undefined && lng !== undefined
-              ? calculateDistance(lat, lng, shop.latitude, shop.longitude)
-              : undefined,
-        }));
+        newShops = googleShops.map((shop) => {
+          // Detect country code for this shop
+          let detectedCountryCode = countriesNeedingFetch[0];
+          
+          for (const countryCode of countriesNeedingFetch) {
+            const countryNames: { [key: string]: string } = {
+              UK: 'United Kingdom',
+              DE: 'Germany',
+              FR: 'France',
+              ES: 'Spain',
+              IT: 'Italy',
+              NL: 'Netherlands',
+              BE: 'Belgium',
+              AT: 'Austria',
+              CH: 'Switzerland',
+              PT: 'Portugal',
+              PL: 'Poland',
+              CZ: 'Czech Republic',
+              IE: 'Ireland',
+              SE: 'Sweden',
+              DK: 'Denmark',
+              NO: 'Norway',
+              FI: 'Finland',
+            };
+            
+            const countryName = countryNames[countryCode];
+            if (countryName && shop.address.toLowerCase().includes(countryName.toLowerCase())) {
+              detectedCountryCode = countryCode;
+              break;
+            }
+          }
+          
+          return {
+            id: shop.place_id,
+            ...shop,
+            country_code: detectedCountryCode,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            distance:
+              lat !== undefined && lng !== undefined
+                ? calculateDistance(lat, lng, shop.latitude, shop.longitude)
+                : undefined,
+          };
+        });
       } catch (error) {
         console.error('Error fetching from Google Places:', error);
       }
+    } else {
+      console.log('Using cached data - no API calls needed');
     }
 
     // Combine cached and new shops
